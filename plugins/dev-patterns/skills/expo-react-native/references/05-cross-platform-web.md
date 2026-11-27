@@ -44,7 +44,32 @@ Spin up a Next.js app (different repo) when **any** of the following holds:
 - **SEO-critical public pages** — marketing, product pages that need to rank on Google. Expo-for-web is CSR; the initial HTML is an empty `<div id="root">`. You will lose to a Next.js site on Core Web Vitals.
 - **Complex desktop-only UI** — Google Docs-class editors, Figma-class canvases, Airtable-class spreadsheets. The primitives optimize for phone-style UI; desktop-native ergonomics land badly.
 - **Offline-first desktop app** requirements beyond service-worker + IndexedDB.
-- **A web-first product** where mobile is a follow-on. Expo-for-web is "mobile first, share with web." If web is primary, start from Next.js.
+- **A web-first product** where mobile is a follow-on. Expo-for-web is "mobile first, share with web." If web is primary, start from Next.js (or stay on a plain React web app). If you go with Expo anyway, read the next subsection first.
+
+### If web is the front door and you choose Expo anyway
+
+Sometimes the decision is made for reasons outside this file: one team, one codebase, store apps on the roadmap. If the web entry is cold (a QR scan, a shared link, mobile data) and you still go with Expo, treat the **entry JavaScript** as a budget from day one, because the framework floor is high and the router is most of it.
+
+Measured on 2026-11-24 with Expo SDK 58, React Native 0.88, `react-native-web` 0.21, NativeWind 4.2 — **one static screen, no business logic**, `npx expo export --platform web` with `web.output: "single"`, Lighthouse mobile on simulated slow 4G:
+
+| Setup | Entry JS (gzip) | LCP |
+|---|---|---|
+| Reference: the **entire** existing app in React + Vite + Tailwind (~30 components plus all logic) | 134 KB | 2.7 s |
+| Expo + `expo-router` | 313 KB | 3.3 s |
+| Expo + `expo-router` + `asyncRoutes` + Metro tree shaking | 309 KB | — |
+| Expo, no router (custom entry file, `registerRootComponent`) | 178 KB | 2.6 s |
+
+Read it this way:
+
+- **`asyncRoutes` does not lower the floor.** It splits your screens out; the router itself still ships in the entry chunk. In the measured bundle `expo-router` was ~42% of the bytes, `react-native-web` ~25%, `react-dom` ~22%.
+- **Metro tree shaking** (`EXPO_UNSTABLE_METRO_OPTIMIZE_GRAPH=1 EXPO_UNSTABLE_TREE_SHAKING=1`) moved the number by under 2%.
+- **Dropping the router on web** is the only lever that changed the result. It is reasonable when the app has a handful of entry URLs and the rest of the flow is state-driven (the server decides the next screen). It costs you file-based routes, typed routes, and the deep-link plumbing in `./01-navigation.md`, so you own `history` / back-button handling and native deep links yourself. Do not do it for a route-heavy app.
+
+Rules that follow:
+
+1. Write the budget down before the first screen (entry JS gzip up to the first screen a cold visitor sees) and fail CI on it. `du` on `dist/` is not enough; measure gzip of what the entry HTML actually loads.
+2. Measure the empty shell first. If the shell alone already exceeds the budget, no amount of screen-level lazy loading will fix it.
+3. Keep heavy SDKs out of the entry chunk (`import()` the auth / payments client after first paint).
 
 ### Acme Shop's choice
 
@@ -561,7 +586,7 @@ Hashed assets get a year; HTML and the manifest get zero; CloudFront gets a fres
 
 ## Section 9: Gotchas (web-specific)
 
-Full catalogue in `./10-gotchas.md`. The five below are web-specific and account for most of the "works on mobile, broken on web" bug reports.
+Full catalogue in `./10-gotchas.md`. The rows below are web-specific and account for most of the "works on mobile, broken on web" bug reports.
 
 | Symptom | Root cause | Fix |
 |---|---|---|
@@ -570,6 +595,7 @@ Full catalogue in `./10-gotchas.md`. The five below are web-specific and account
 | `expo-image` renders placeholder only on web; images load fine on mobile. | `expo-image`'s web implementation requires `react-native-web` CSS reset and fails silently if the image URL's CORS headers block the canvas element it uses internally. | Verify the image CDN returns `Access-Control-Allow-Origin: *` (or the specific origin). For S3 images, set the bucket CORS policy. If you can't fix CORS, fall back to `<Image>` from `react-native` on web — it is less feature-rich but tolerant of restrictive CORS. |
 | Flex layouts look different on web and mobile — children stacking vertically on web, horizontally on mobile, or vice versa. | React Native's default `flexDirection` is `column`; the web's default is `row`. `react-native-web` reconciles this, but a component that sets `flexDirection` conditionally (or omits it) hits a default mismatch in edge cases. | Always set `flexDirection` explicitly when the layout depends on it. Do not rely on platform defaults. Lint rule: forbid `View` with `flex: 1` + children unless `flexDirection` is set. |
 | OAuth redirect comes back to the app on mobile but to a blank white page on web. `expo-auth-session`'s proxy is involved. | The proxy URL (`auth.expo.io/...`) is native-only. On web, the redirect must go back to the app's own origin (`https://shop.acmeshop.example/auth/callback`), and the Cognito app client must have that URL registered as an allowed callback. | Use the `.web.tsx` sign-in pattern in §3 (plain `window.location.href` redirect). Add the web origin's `/auth/callback` to the Cognito app client allow-list. Do not use the native-proxy `expo-auth-session` path on web. |
+| The exported site is not installable; `dist/` has no `manifest.json` even though `app.json` sets `web.name`, `web.themeColor`, and `web.display: "standalone"`. | With Metro and `web.output: "single"` (checked on SDK 58), `expo export` does not generate a manifest from the `web` config. Only files under `public/` are copied. | Author `public/manifest.json` by hand and add the `<link rel="manifest">` tag (Section 7). Do not rely on the `web` block of the app config to produce it. |
 
 ---
 
